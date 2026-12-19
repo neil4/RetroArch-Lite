@@ -1305,48 +1305,58 @@ static int menu_displaylist_parse_generic(menu_displaylist_info_t *info,
    return 0;
 }
 
-/* Returns nav index of @path, or nav index of the directory leading to it. */
+/* Returns nav index of @path, or nav index of the directory leading to it */
 static unsigned menu_displaylist_path_nav_idx(menu_displaylist_info_t *info,
-      char *path)
+      const char *path)
 {
-   file_list_t *list    = info->list;
+   menu_list_t *menu_list = menu_list_get_ptr();
+   file_list_t *list = menu_list->selection_buf;
    const char *menu_dir = NULL;
-   unsigned start, i;
+   unsigned len, start, i;
 
-   menu_list_get_last_stack(menu_list_get_ptr(), &menu_dir, NULL, NULL, NULL);
+   menu_list_get_last_stack(menu_list, &menu_dir, NULL, NULL, NULL);
 
    /* Ensure path and menu_dir are comparable */
-   strlcpy(info->path_b, path, PATH_MAX_LENGTH);
-   strlcpy(info->path_c, menu_dir, PATH_MAX_LENGTH);
-   path_resolve_realpath(info->path_b, PATH_MAX_LENGTH);
-   path_resolve_realpath(info->path_c, PATH_MAX_LENGTH);
-   path     = info->path_b;
-   menu_dir = info->path_c;
-
-   if (strstr(path, menu_dir) != path)
-      return 0;
-
-   start = strlen(menu_dir) + 1;
-   if (path[start - 1] == '\0')
-      return 0;
-
-   /* Look for exact match. */
-   for (i = 0; i < list->size; i++)
+   if (*path)
    {
-      if (list->list[i].type == MENU_FILE_DIRECTORY)
-         continue;
-
-      if (!strcmp(path + start, list->list[i].path))
-         return i;
+      strlcpy(info->path_b, path, PATH_MAX_LENGTH);
+      path_resolve_realpath(info->path_b, PATH_MAX_LENGTH);
+      path = info->path_b;
+   } else return 0;
+   if (*menu_dir)
+   {
+      strlcpy(info->path_c, menu_dir, PATH_MAX_LENGTH);
+      path_resolve_realpath(info->path_c, PATH_MAX_LENGTH);
+      menu_dir = info->path_c;
    }
 
-   /* Look for directory leading to path. */
+   /* menu_dir must be a prefix of path */
+   len = strlen(menu_dir);
+   if (strncmp(path, menu_dir, len) || !path[len])
+      return 0;
+
+   /* If at a volume list, canonicalize and compare each to path */
+   if (!len)
+   {
+      for (i = 0; i < list->size; i++)
+      {
+         strlcpy(info->path_c, list->list[i].path, PATH_MAX_LENGTH);
+         path_resolve_realpath(info->path_c, PATH_MAX_LENGTH);
+
+         if (!strncmp(path, info->path_c, strlen(info->path_c)))
+            return i;
+      }
+      return 0;
+   }
+
+   /* Skip over menu_dir */
+   start = len + (path_char_is_slash(menu_dir[len - 1]) ? 0 : 1);
+
+   /* Find entry that matches or leads to path */
    for (i = list->size - 1; i < list->size; i--)
    {
-      if (list->list[i].type != MENU_FILE_DIRECTORY)
-         continue;
-
-      if (strstr(path + start, list->list[i].path) == path + start)
+      len = strlen(list->list[i].path);
+      if (!strncmp(path + start, list->list[i].path, len))
          return i;
    }
 
@@ -1358,30 +1368,31 @@ static void menu_displaylist_set_nav_to_path(menu_displaylist_info_t *info,
       unsigned type)
 {
    settings_t   *settings = config_get_ptr();
-   menu_handle_t    *menu = menu_driver_get_ptr();
    menu_navigation_t *nav = menu_navigation_get_ptr();
-   char *path;
+   rarch_setting_t *setting;
+   menu_handle_t *menu;
+   const char *path;
    size_t idx;
 
    switch (type)
    {
+      case DISPLAYLIST_DEFAULT:
       case DISPLAYLIST_OVERLAYS:
-         path = settings->input.overlay;
-         break;
       case DISPLAYLIST_OSK_OVERLAYS:
-         path = settings->input.osk_overlay;
+      case DISPLAYLIST_AUDIO_FILTERS:
+      case DISPLAYLIST_THEMES:
+         setting = menu_setting_find(info->label);
+         path = setting ? setting->value.string : NULL;
          break;
       case DISPLAYLIST_SHADER_PRESET:
          path = settings->video.shader_path;
          break;
       case DISPLAYLIST_SHADER_PASS:
+         menu = menu_driver_get_ptr();
          path = menu->shader->pass[menu->shader->pass_idx].source.path;
          break;
       case DISPLAYLIST_VIDEO_FILTERS:
          path = settings->video.softfilter_plugin;
-         break;
-      case DISPLAYLIST_AUDIO_FILTERS:
-         path = settings->audio.dsp_plugin;
          break;
       case DISPLAYLIST_OPTIONS_FILES:
          core_option_get_conf_path(info->path_b, core_options_scope);
@@ -1390,14 +1401,8 @@ static void menu_displaylist_set_nav_to_path(menu_displaylist_info_t *info,
       case DISPLAYLIST_REMAP_FILES:
          path = settings->input.remapping_path;
          break;
-      case DISPLAYLIST_THEMES:
-         path = settings->menu.theme;
-         break;
-      case DISPLAYLIST_CHEAT_FILES:
-         path = settings->cheat_database;
-         break;
       default:
-         path = NULL;
+         return;
    }
 
    if (path)
